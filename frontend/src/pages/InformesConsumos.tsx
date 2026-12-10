@@ -200,7 +200,7 @@ export const InformesConsumos: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 print:max-w-none print:m-0 print:space-y-0">
       {/* Selector de Tipo de Informe (Oculto al imprimir) */}
       <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 space-y-4 print:hidden">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -374,9 +374,9 @@ export const InformesConsumos: React.FC = () => {
       <ToastNotification mensaje={mensaje} onClose={() => setMensaje(null)} />
 
       {/* Hoja de Reporte Institucional (Imprimible) */}
-      <div className="bg-white p-6 md:p-8 rounded-xl shadow-sm border border-slate-100 print:shadow-none print:border-none">
+      <div className="bg-white p-6 md:p-8 rounded-xl shadow-sm border border-slate-100 print:shadow-none print:border-none print:p-0 print:rounded-none">
         {/* Membrete Institucional */}
-        <div className="flex items-center justify-between border-b-2 border-[#016098] pb-4 mb-6">
+        <div className="flex items-center justify-between border-b-2 border-[#016098] pb-4 mb-6 print:pb-3 print:mb-4">
           <div className="flex items-center gap-4">
             <img src="/logo.png" alt="CMDS" className="w-14 h-14 object-contain" />
             <div>
@@ -426,7 +426,7 @@ export const InformesConsumos: React.FC = () => {
         </div>
 
         {/* Tabla del Informe */}
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto print:overflow-visible">
           {loading ? (
             <div className="py-12 text-center text-slate-400 text-sm">Generando informe...</div>
           ) : resultados.length === 0 ? (
@@ -634,7 +634,7 @@ export const InformesConsumos: React.FC = () => {
 
         {/* Pie de Firma Oficial (Presente en Informe_presupuesto / Nómina) */}
         {resultados.length > 0 && (
-          <div className="mt-16 pt-8 flex justify-end">
+          <div className="mt-16 pt-8 flex justify-end print:mt-10 print:pt-4 break-inside-avoid">
             <div className="text-center border-t border-slate-400 pt-2 w-64">
               <div className="text-xs font-extrabold text-slate-800">ENCARGADO CONSUMOS BÁSICOS</div>
               <div className="text-[11px] text-slate-500">Corporación Municipal de Desarrollo Social</div>

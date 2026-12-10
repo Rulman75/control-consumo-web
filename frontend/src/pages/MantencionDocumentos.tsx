@@ -481,7 +481,7 @@ export const MantencionDocumentos: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-100 rounded-lg">
+          <div className="overflow-x-auto border border-slate-100 rounded-lg print:overflow-visible print:border-none">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 uppercase">
                 <tr>

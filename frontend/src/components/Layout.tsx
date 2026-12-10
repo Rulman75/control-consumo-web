@@ -83,7 +83,7 @@ export const Layout: React.FC<LayoutProps> = ({ username, role, roleLabel, secto
     }`;
 
   return (
-    <div className="flex h-screen bg-[#f4f7f6] text-[#1e293b] font-sans overflow-hidden print:bg-white">
+    <div className="flex h-screen bg-[#f4f7f6] text-[#1e293b] font-sans overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white">
       {/* Sidebar Corporativo CMDS (Estilo update-sistema-archivo) */}
       <aside className="w-[265px] bg-[#016098] text-white flex flex-col justify-between shadow-lg z-20 shrink-0 print:hidden">
         <div className="p-4 overflow-y-auto flex-1">
@@ -243,8 +243,8 @@ export const Layout: React.FC<LayoutProps> = ({ username, role, roleLabel, secto
       </aside>
 
       {/* Área de Contenido Principal */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <main className="flex-1 overflow-x-hidden overflow-y-auto bg-[#f4f7f6] p-5 md:p-7 print:p-0 print:bg-white">
+      <div className="flex-1 flex flex-col overflow-hidden print:block print:overflow-visible print:h-auto">
+        <main className="flex-1 overflow-x-hidden overflow-y-auto bg-[#f4f7f6] p-5 md:p-7 print:block print:overflow-visible print:h-auto print:p-0 print:bg-white">
           <Outlet />
         </main>
       </div>

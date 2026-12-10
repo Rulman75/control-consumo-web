@@ -205,7 +205,7 @@ export const ProcesosSoftland: React.FC = () => {
 
           {/* VISTA 1: Grilla Contable de CapturaSoftland.vb */}
           {vista === 'contable' && (
-            <div className="overflow-x-auto border border-slate-100 rounded-lg">
+            <div className="overflow-x-auto border border-slate-100 rounded-lg print:overflow-visible print:border-none">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 text-slate-600 uppercase">
                   <tr>
