@@ -692,4 +692,397 @@ router.delete('/documentos', async (req, res) => {
     }
 });
 
+// ============================================================================
+// 12. CARGA MASIVA DE DOCUMENTOS DESDE EXCEL (Validación + Confirmación)
+// ============================================================================
+
+function normalizeExcelDateToYMD(val) {
+    const today = () => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    };
+    if (val === null || val === undefined || val === '') return today();
+
+    // Número serial de fecha de Excel
+    if (typeof val === 'number' && !isNaN(val) && val > 20000 && val < 80000) {
+        const dt = new Date(Math.round((val - 25569) * 86400 * 1000));
+        if (!isNaN(dt.getTime())) {
+            return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+        }
+    }
+
+    const str = String(val).trim();
+    if (!str) return today();
+
+    // Formato YYYY-MM-DD o ISO
+    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) {
+        return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    }
+
+    // Formato DD-MM-YYYY o DD/MM/YYYY
+    const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+    if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 1905) {
+        return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+    }
+
+    return today();
+}
+
+function parseMoneyInt(val) {
+    if (val === null || val === undefined || val === '') return 0;
+    if (typeof val === 'number') return Math.round(val);
+    const cleaned = String(val).replace(/[$\s.]/g, '').replace(/,/g, '.');
+    const n = Number(cleaned);
+    return isNaN(n) ? 0 : Math.round(n);
+}
+
+function pickField(row, candidates) {
+    const keys = Object.keys(row || {});
+    for (const cand of candidates) {
+        const normCand = cand.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+        for (const k of keys) {
+            const normK = k.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+            if (normK === normCand) {
+                return row[k];
+            }
+        }
+    }
+    return '';
+}
+
+// 12.a Validar filas del Excel contra Clientes y Documentos existentes
+router.post('/documentos/carga-masiva/validar', async (req, res) => {
+    const { codser = '', filas = [], invertirColumnas = 'auto' } = req.body;
+
+    if (!Array.isArray(filas) || filas.length === 0) {
+        return res.status(400).json({ error: 'El archivo Excel no contiene filas de datos para procesar.' });
+    }
+
+    try {
+        const pool = await getPool();
+        if (pool.syncNow) {
+            await pool.syncNow().catch(() => {});
+        }
+
+        // Cargar todos los clientes con su unidad y servicio
+        const cliRes = await pool.request().query(`
+            SELECT
+                c.ncliente,
+                RTRIM(ISNULL(c.nombre, '')) AS nombre,
+                RTRIM(ISNULL(c.codunidad, '')) AS codunidad,
+                RTRIM(ISNULL(e.Descripcion, c.nombre)) AS unidadDescripcion,
+                RTRIM(ISNULL(e.CodCenco, c.codunidad)) AS codCenco,
+                RTRIM(ISNULL(e.Domicilio, '')) AS domicilio,
+                RTRIM(ISNULL(c.Codser, '')) AS codser,
+                RTRIM(ISNULL(s.CodSer, '')) AS codserCodigo,
+                RTRIM(ISNULL(s.NombreSer, c.Codser)) AS nombreServicio,
+                RTRIM(ISNULL(c.Sector, '')) AS sector
+            FROM Clientes c
+            LEFT JOIN LIC_ESTABLECIMIENTO e ON TRY_CAST(RTRIM(c.codunidad) AS INT) = e.CodUnidad
+            OUTER APPLY (
+                SELECT TOP 1 CodSer, NombreSer
+                FROM Servicios srv
+                WHERE UPPER(RTRIM(srv.NombreSer)) = UPPER(RTRIM(c.Codser)) OR UPPER(RTRIM(srv.CodSer)) = UPPER(RTRIM(c.Codser))
+                ORDER BY srv.CodSer
+            ) s
+        `);
+
+        const cliMap = new Map();
+        for (const c of cliRes.recordset) {
+            cliMap.set(String(c.ncliente).trim(), c);
+        }
+
+        // Extraer pares brutos (colCliente, colDocto) para detectar si vienen invertidos
+        const rawPairs = filas.map((r, idx) => {
+            const rawCliente = String(pickField(r, ['Nº Cliente', 'N° Cliente', 'NCliente', 'NIC', 'Cliente']) ?? '').trim();
+            const rawDocto = String(pickField(r, ['Nº Docto', 'N° Docto', 'NDocto', 'Nº Documento', 'Documento', 'Boleta', 'Factura']) ?? '').trim();
+            return { idx, raw: r, rawCliente, rawDocto };
+        });
+
+        let matchNormal = 0;
+        let matchSwapped = 0;
+        for (const p of rawPairs) {
+            if (p.rawCliente && cliMap.has(p.rawCliente)) matchNormal++;
+            if (p.rawDocto && cliMap.has(p.rawDocto)) matchSwapped++;
+        }
+
+        const sugerirInversion = matchSwapped > matchNormal;
+        let inversionAplicada = false;
+        if (invertirColumnas === true || invertirColumnas === 'true') {
+            inversionAplicada = true;
+        } else if (invertirColumnas === 'auto') {
+            inversionAplicada = matchNormal === 0 && matchSwapped > 0;
+        }
+
+        // Obtener lista única de NICs candidatos para verificar duplicados históricos en BD
+        const candidateNics = new Set();
+        for (const p of rawPairs) {
+            const nic = inversionAplicada ? p.rawDocto : p.rawCliente;
+            if (nic && /^\d+$/.test(nic)) {
+                candidateNics.add(nic);
+            }
+        }
+
+        const existingDocsMap = new Map();
+        if (candidateNics.size > 0) {
+            const nicsArr = Array.from(candidateNics);
+            // Consultar en bloques seguros de 200 NICs
+            for (let i = 0; i < nicsArr.length; i += 200) {
+                const slice = nicsArr.slice(i, i + 200).map(n => `'${n}'`).join(',');
+                const docRes = await pool.request().query(`
+                    SELECT
+                        RTRIM(NDocto) AS NDocto,
+                        RTRIM(NCliente) AS NCliente,
+                        ISNULL(Nomina, 0) AS Nomina,
+                        RTRIM(ISNULL(Estado, '')) AS Estado
+                    FROM Documentos
+                    WHERE RTRIM(NCliente) IN (${slice})
+                `);
+                for (const d of docRes.recordset) {
+                    existingDocsMap.set(`${d.NCliente}|${d.NDocto}`, d);
+                }
+            }
+        }
+
+        const codserClean = String(codser || '').trim().toUpperCase();
+        const seenInExcel = new Set();
+        const filasValidadas = [];
+
+        let validos = 0;
+        let duplicados = 0;
+        let errores = 0;
+        let montoTotalValido = 0;
+
+        for (const p of rawPairs) {
+            const r = p.raw;
+            const ncliente = inversionAplicada ? p.rawDocto : p.rawCliente;
+            const ndocto = inversionAplicada ? p.rawCliente : p.rawDocto;
+
+            const tipoRaw = String(pickField(r, ['Tipo', 'Tipo Docto', 'Tipo Documento']) || 'OT').trim().toUpperCase();
+            const tipo = ['FI', 'OT', 'NC', 'ND'].includes(tipoRaw) ? tipoRaw : 'OT';
+
+            const monto = parseMoneyInt(pickField(r, ['Monto ($)', 'Monto', 'Total', 'Valor']));
+            const subtotal = parseMoneyInt(pickField(r, ['SubTotal', 'Sub Total', 'Neto']));
+            const intereses = parseMoneyInt(pickField(r, ['Intereses', 'Interes']));
+            const otro = parseMoneyInt(pickField(r, ['Otros', 'Otro', 'Otros Cargos']));
+            const consumo = parseMoneyInt(pickField(r, ['Consumo']));
+            const ulectura = String(pickField(r, ['Ult. Lectura', 'Última Lectura', 'ULectura']) || '0').trim() || '0';
+            const alectura = String(pickField(r, ['Ant. Lectura', 'Anterior Lectura', 'ALectura']) || '0').trim() || '0';
+            const ncpbte = String(pickField(r, ['Nº Cpbte', 'N° Cpbte', 'NCpbte', 'Comprobante']) || '0').trim() || '0';
+
+            const fechaEmision = normalizeExcelDateToYMD(pickField(r, ['Fecha Emisión', 'Fecha Emision', 'FechaEmision', 'F. Emisión']));
+            const fechaLectura = normalizeExcelDateToYMD(pickField(r, ['Fecha Lectura', 'FechaLectura', 'F. Lectura']) || fechaEmision);
+            const fechaProxLec = normalizeExcelDateToYMD(pickField(r, ['Fecha Próx. Lec.', 'Fecha Prox. Lec.', 'Fecha Prox Lec', 'FechaProxLec']) || fechaEmision);
+            const fechaRecep = normalizeExcelDateToYMD(pickField(r, ['Fecha Recepción', 'Fecha Recepcion', 'FechaRecep']));
+            const fechaVen = normalizeExcelDateToYMD(pickField(r, ['Fecha Venc.', 'Fecha Vencimiento', 'FechaVen']) || fechaEmision);
+            const fechaPago = normalizeExcelDateToYMD(pickField(r, ['Fecha Pago', 'FechaPago']) || fechaRecep);
+
+            const cli = cliMap.get(ncliente);
+            const observaciones = [];
+            let estadoValidacion = 'valido'; // 'valido' | 'duplicado' | 'error'
+
+            if (!ncliente) {
+                estadoValidacion = 'error';
+                observaciones.push('Falta Nº Cliente (NIC)');
+            } else if (!cli) {
+                estadoValidacion = 'error';
+                observaciones.push(`NIC ${ncliente} no existe en tabla Clientes`);
+            } else if (
+                codserClean &&
+                codserClean !== 'TODOS' &&
+                cli.codser.toUpperCase() !== codserClean &&
+                cli.nombreServicio.toUpperCase() !== codserClean &&
+                cli.codserCodigo.toUpperCase() !== codserClean
+            ) {
+                estadoValidacion = 'error';
+                observaciones.push(`El NIC pertenece a "${cli.nombreServicio || cli.codser}", no a "${codser}"`);
+            }
+
+            if (!ndocto) {
+                estadoValidacion = 'error';
+                observaciones.push('Falta Nº de Documento');
+            }
+
+            if (monto <= 0) {
+                estadoValidacion = 'error';
+                observaciones.push('Monto debe ser mayor a $0');
+            }
+
+            const key = `${ncliente}|${ndocto}`;
+            if (estadoValidacion === 'valido') {
+                if (seenInExcel.has(key)) {
+                    estadoValidacion = 'duplicado';
+                    observaciones.push('Repetido dentro del mismo archivo Excel');
+                } else if (existingDocsMap.has(key)) {
+                    const ex = existingDocsMap.get(key);
+                    estadoValidacion = 'duplicado';
+                    observaciones.push(
+                        ex.Nomina && Number(ex.Nomina) > 0
+                            ? `Ya existe en BD (Nómina Nº ${ex.Nomina}, Estado: ${ex.Estado})`
+                            : `Ya existe en BD (Pendiente sin nómina, Estado: ${ex.Estado})`
+                    );
+                }
+            }
+            if (ncliente && ndocto) seenInExcel.add(key);
+
+            if (estadoValidacion === 'valido') {
+                validos++;
+                montoTotalValido += monto;
+            } else if (estadoValidacion === 'duplicado') {
+                duplicados++;
+            } else {
+                errores++;
+            }
+
+            filasValidadas.push({
+                filaExcel: p.idx + 2,
+                estadoValidacion,
+                observacion: observaciones.join(' · ') || 'Listo para ingresar',
+                NCliente: ncliente,
+                NDocto: ndocto,
+                Tipo: tipo,
+                Monto: monto,
+                SubTotal: subtotal,
+                Intereses: intereses,
+                Otro: otro,
+                Consumo: consumo,
+                ULectura: ulectura,
+                ALectura: alectura,
+                NCpbte: ncpbte,
+                FechaEmision: fechaEmision,
+                FechaLectura: fechaLectura,
+                FechaProxLec: fechaProxLec,
+                FechaRecep: fechaRecep,
+                FechaVen: fechaVen,
+                FechaPago: fechaPago,
+                // Datos autocompletados desde BD
+                codunidad: cli?.codunidad || '',
+                unidadDescripcion: cli?.unidadDescripcion || cli?.nombre || '',
+                codCenco: cli?.codCenco || '',
+                domicilio: cli?.domicilio || '',
+                sector: cli?.sector || String(pickField(r, ['Sector']) || '').trim(),
+                codser: cli?.nombreServicio || cli?.codser || codser
+            });
+        }
+
+        res.json({
+            resumen: {
+                total: filasValidadas.length,
+                validos,
+                duplicados,
+                errores,
+                montoTotalValido
+            },
+            inversionAplicada,
+            sugerirInversion,
+            matchNormal,
+            matchSwapped,
+            filasValidadas
+        });
+    } catch (error) {
+        console.error('Error al validar carga masiva:', error);
+        res.status(500).json({ error: 'Error al validar el archivo Excel contra la base de datos.' });
+    }
+});
+
+// 12.b Confirmar e Ingresar Documentos Masivamente (Estado='Vigente', Nomina=0, Autorizada=0)
+router.post('/documentos/carga-masiva/confirmar', async (req, res) => {
+    const { documentos = [] } = req.body;
+    if (!Array.isArray(documentos) || documentos.length === 0) {
+        return res.status(400).json({ error: 'No se recibieron documentos válidos para ingresar.' });
+    }
+
+    try {
+        const pool = await getPool();
+        let insertados = 0;
+        let omitidosDuplicados = 0;
+        const erroresDetalle = [];
+
+        for (const doc of documentos) {
+            const ndocto = String(doc.NDocto || '').trim();
+            const ncliente = String(doc.NCliente || '').trim();
+            if (!ndocto || !ncliente) {
+                erroresDetalle.push(`Fila ${doc.filaExcel || '?'}: Falta NDocto o NCliente`);
+                continue;
+            }
+
+            try {
+                // Verificación final de duplicado para idempotencia
+                const chk = pool.request();
+                chk.input('ndocto', sql.VarChar, ndocto);
+                chk.input('ncliente', sql.VarChar, ncliente);
+                const chkRes = await chk.query(`
+                    SELECT NDocto FROM Documentos
+                    WHERE RTRIM(NDocto) = @ndocto AND RTRIM(NCliente) = @ncliente
+                `);
+
+                if (chkRes.recordset.length > 0) {
+                    omitidosDuplicados++;
+                    continue;
+                }
+
+                const ins = pool.request();
+                ins.input('ndocto', sql.VarChar, ndocto);
+                ins.input('ncliente', sql.VarChar, ncliente);
+                ins.input('monto', sql.Int, Number(doc.Monto) || 0);
+                ins.input('estado', sql.VarChar, 'Vigente');
+                ins.input('tipo', sql.VarChar, String(doc.Tipo || 'OT').trim().toUpperCase());
+                ins.input('fecharecep', sql.DateTime, parseLocalNoonDate(doc.FechaRecep));
+                ins.input('ulectura', sql.VarChar, String(doc.ULectura || '0').trim());
+                ins.input('alectura', sql.VarChar, String(doc.ALectura || '0').trim());
+                ins.input('fechalectura', sql.DateTime, parseLocalNoonDate(doc.FechaLectura || doc.FechaEmision));
+                ins.input('consumo', sql.Int, Number(doc.Consumo) || 0);
+                ins.input('fechaemision', sql.DateTime, parseLocalNoonDate(doc.FechaEmision));
+                ins.input('fechapago', sql.DateTime, parseLocalNoonDate(doc.FechaPago || doc.FechaRecep));
+                ins.input('ncpbte', sql.VarChar, String(doc.NCpbte || '0').trim());
+                ins.input('subtotal', sql.Int, Number(doc.SubTotal) || 0);
+                ins.input('demanda', sql.Int, Number(doc.Demanda) || 0);
+                ins.input('iva', sql.Int, Number(doc.Iva) || 0);
+                ins.input('intereses', sql.Int, Number(doc.Intereses) || 0);
+                ins.input('otro', sql.Int, Number(doc.Otro) || 0);
+                ins.input('fechaven', sql.DateTime, parseLocalNoonDate(doc.FechaVen || doc.FechaEmision));
+                ins.input('fechaproxlec', sql.DateTime, parseLocalNoonDate(doc.FechaProxLec || doc.FechaEmision));
+
+                await ins.query(`
+                    INSERT INTO Documentos (
+                        NDocto, NCliente, Monto, Estado, Tipo, FechaRecep,
+                        ULectura, ALectura, FechaLectura, Consumo, FechaEmision,
+                        FechaPago, NCpbte, SubTotal, Demanda, Iva, Intereses, Otro,
+                        FechaVen, FechaProxLec, Cuenta, Rut, CCosto, Nomina, Autorizada
+                    ) VALUES (
+                        @ndocto, @ncliente, @monto, @estado, @tipo, @fecharecep,
+                        @ulectura, @alectura, @fechalectura, @consumo, @fechaemision,
+                        @fechapago, @ncpbte, @subtotal, @demanda, @iva, @intereses, @otro,
+                        @fechaven, @fechaproxlec, '0', '0', '0', 0, 0
+                    )
+                `);
+                insertados++;
+            } catch (rowErr) {
+                console.error(`Error insertando fila ${doc.filaExcel} (NIC ${ncliente}, Docto ${ndocto}):`, rowErr.message);
+                erroresDetalle.push(`Fila ${doc.filaExcel || '?'} (NIC ${ncliente} / Docto ${ndocto}): ${rowErr.message}`);
+            }
+        }
+
+        res.json({
+            success: true,
+            insertados,
+            omitidosDuplicados,
+            errores: erroresDetalle.length,
+            erroresDetalle,
+            message: `Carga masiva completada: ${insertados} documentos ingresados exitosamente${
+                omitidosDuplicados > 0 ? ` (${omitidosDuplicados} duplicados omitidos)` : ''
+            }. Quedan listos para emitir nómina.`
+        });
+    } catch (error) {
+        console.error('Error en confirmación de carga masiva:', error);
+        res.status(500).json({ error: 'Error al ingresar los documentos masivamente.' });
+    }
+});
+
 module.exports = router;

@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ToastNotification } from '../components/ToastNotification';
 
 export const ProcesosNominas: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const [servicios, setServicios] = useState<any[]>([]);
-  const [codser, setCodser] = useState('');
-  const [tipo, setTipo] = useState('FI');
-  const [sector, setSector] = useState('Educacion');
+  const [codser, setCodser] = useState(searchParams.get('codser') || '');
+  const [tipo, setTipo] = useState(searchParams.get('tipo') || 'FI');
+  const [sector, setSector] = useState(searchParams.get('sector') || 'Educacion');
 
   const [pendientes, setPendientes] = useState<any[]>([]);
   const [recientes, setRecientes] = useState<any[]>([]);
@@ -31,10 +32,19 @@ export const ProcesosNominas: React.FC = () => {
   };
 
   useEffect(() => {
+    const qCodser = searchParams.get('codser');
+    const qTipo = searchParams.get('tipo');
+    const qSector = searchParams.get('sector');
+
     axios.get('/api/mantencion/catalogos').then((res) => {
       const srvs = res.data.servicios || [];
       setServicios(srvs);
-      if (srvs.length > 0) {
+      if (qCodser) {
+        setCodser(qCodser);
+        if (qTipo) setTipo(qTipo);
+        if (qSector) setSector(qSector);
+        buscarPendientes(qCodser, qTipo || 'FI', qSector || 'Educacion');
+      } else if (srvs.length > 0) {
         setCodser(srvs[0].NombreSer);
       }
     });

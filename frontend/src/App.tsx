@@ -4,6 +4,7 @@ import { Login } from './components/Login';
 import { Layout } from './components/Layout';
 import { DashboardEstadisticas } from './pages/DashboardEstadisticas';
 import { MantencionDocumentos } from './pages/MantencionDocumentos';
+import { CargaMasivaDocumentos } from './pages/CargaMasivaDocumentos';
 import { MantencionClientes } from './pages/MantencionClientes';
 import { MantencionServicios } from './pages/MantencionServicios';
 import { ProcesosNominas } from './pages/ProcesosNominas';
@@ -73,6 +74,7 @@ function App() {
           <Route index element={<DashboardEstadisticas />} />
           <Route path="estadisticas" element={<DashboardEstadisticas />} />
           <Route path="mantencion/documentos" element={<MantencionDocumentos />} />
+          <Route path="mantencion/carga-masiva" element={<CargaMasivaDocumentos />} />
           <Route path="mantencion/clientes" element={<MantencionClientes />} />
           <Route path="mantencion/servicios" element={<MantencionServicios />} />
           <Route path="procesos/nominas" element={<ProcesosNominas />} />

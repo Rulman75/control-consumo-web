@@ -577,6 +577,11 @@ async function syncDualDatabases(mssqlPool, pgPool) {
         }
 
         // 2.b Documentos que están en PostgreSQL pero no en SQL Server
+        const safeMsDate = (v) => {
+            if (!v) return new Date();
+            const d = new Date(v);
+            return isNaN(d.getTime()) || d.getFullYear() < 1753 || d.getFullYear() > 9999 ? new Date() : d;
+        };
         for (const [key, p] of pgDocMap.entries()) {
             if (!msDocMap.has(key)) {
                 const req = mssqlPool.request();
@@ -585,21 +590,21 @@ async function syncDualDatabases(mssqlPool, pgPool) {
                 req.input('monto', sql.Int, Number(p.monto) || 0);
                 req.input('estado', sql.VarChar, p.estado);
                 req.input('tipo', sql.VarChar, p.tipo);
-                req.input('fecharecep', sql.DateTime, p.fecharecep ? new Date(p.fecharecep) : new Date());
+                req.input('fecharecep', sql.DateTime, safeMsDate(p.fecharecep));
                 req.input('ulectura', sql.VarChar, p.ulectura);
                 req.input('alectura', sql.VarChar, p.alectura);
-                req.input('fechalectura', sql.DateTime, p.fechalectura ? new Date(p.fechalectura) : new Date());
+                req.input('fechalectura', sql.DateTime, safeMsDate(p.fechalectura));
                 req.input('consumo', sql.Int, Number(p.consumo) || 0);
-                req.input('fechaemision', sql.DateTime, p.fechaemision ? new Date(p.fechaemision) : new Date());
-                req.input('fechapago', sql.DateTime, p.fechapago ? new Date(p.fechapago) : new Date());
+                req.input('fechaemision', sql.DateTime, safeMsDate(p.fechaemision));
+                req.input('fechapago', sql.DateTime, safeMsDate(p.fechapago));
                 req.input('ncpbte', sql.VarChar, p.ncpbte);
                 req.input('subtotal', sql.Int, Number(p.subtotal) || 0);
                 req.input('demanda', sql.Int, Number(p.demanda) || 0);
                 req.input('iva', sql.Int, Number(p.iva) || 0);
                 req.input('intereses', sql.Int, Number(p.intereses) || 0);
                 req.input('otro', sql.Int, Number(p.otro) || 0);
-                req.input('fechaven', sql.DateTime, p.fechaven ? new Date(p.fechaven) : new Date());
-                req.input('fechaproxlec', sql.DateTime, p.fechaproxlec ? new Date(p.fechaproxlec) : new Date());
+                req.input('fechaven', sql.DateTime, safeMsDate(p.fechaven));
+                req.input('fechaproxlec', sql.DateTime, safeMsDate(p.fechaproxlec));
                 req.input('cuenta', sql.VarChar, p.cuenta);
                 req.input('rut', sql.VarChar, p.rut);
                 req.input('ccosto', sql.VarChar, p.ccosto);
