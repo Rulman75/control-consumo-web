@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
+import { useSearchParams } from 'react-router-dom';
 import { ToastNotification } from '../components/ToastNotification';
 
 type TipoInforme = 'servicio' | 'cliente' | 'nomina' | 'consolidado' | 'presupuesto';
@@ -18,14 +19,18 @@ const formatFecha = (val: any) => {
 };
 
 export const InformesConsumos: React.FC = () => {
-  const [tab, setTab] = useState<TipoInforme>('nomina');
+  const [searchParams] = useSearchParams();
+  const qTab = (searchParams.get('tab') as TipoInforme) || 'nomina';
+  const qNomina = searchParams.get('nomina') || '';
+
+  const [tab, setTab] = useState<TipoInforme>(qTab);
   const [servicios, setServicios] = useState<any[]>([]);
   const [anios, setAnios] = useState<number[]>([]);
 
   // Parámetros de filtro
   const [codser, setCodser] = useState('');
   const [ncliente, setNcliente] = useState('');
-  const [nomina, setNomina] = useState('');
+  const [nomina, setNomina] = useState(qNomina);
   const [anio, setAnio] = useState(String(new Date().getFullYear()));
   const [sector, setSector] = useState('TODOS');
   const [desde, setDesde] = useState(`${new Date().getFullYear()}-01-01`);
@@ -49,6 +54,17 @@ export const InformesConsumos: React.FC = () => {
         setAnio(String(yrs[0]));
       }
     });
+
+    if (qTab === 'nomina' && qNomina) {
+      setLoading(true);
+      axios
+        .get('/api/informes/por-nomina', { params: { nomina: qNomina } })
+        .then((res) => {
+          setResultados(res.data || []);
+        })
+        .catch(() => {})
+        .finally(() => setLoading(false));
+    }
   }, []);
 
   const handleGenerarInforme = async (e?: React.FormEvent) => {

@@ -59,11 +59,15 @@ export const CargaMasivaDocumentos: React.FC = () => {
 
   const [resultadoIngreso, setResultadoIngreso] = useState<{
     insertados: number;
+    montoTotalInsertado: number;
+    nominaGenerada: number | null;
+    autorizada: boolean;
     omitidosDuplicados: number;
     codser: string;
     tipo: string;
     sector: string;
   } | null>(null);
+  const [autorizando, setAutorizando] = useState(false);
 
   const [mensaje, setMensaje] = useState<{ tipo: 'ok' | 'err'; texto: string } | null>(null);
 
@@ -76,12 +80,15 @@ export const CargaMasivaDocumentos: React.FC = () => {
   const ejecutarValidacion = async (
     rowsToValidate: any[],
     servicioSel: string,
-    invertirMode: 'auto' | boolean
+    invertirMode: 'auto' | boolean,
+    keepResult = false
   ) => {
     if (!rowsToValidate || rowsToValidate.length === 0) return;
     setValidando(true);
-    setMensaje(null);
-    setResultadoIngreso(null);
+    if (!keepResult) {
+      setMensaje(null);
+      setResultadoIngreso(null);
+    }
 
     try {
       const res = await axios.post('/api/mantencion/documentos/carga-masiva/validar', {
@@ -104,18 +111,20 @@ export const CargaMasivaDocumentos: React.FC = () => {
       setSeleccionadas(validSet);
 
       const r = res.data.resumen;
-      if (r.validos > 0) {
-        setMensaje({
-          tipo: 'ok',
-          texto: `Archivo analizado: ${r.validos} documentos válidos listos para ingresar${
-            r.duplicados > 0 ? `, ${r.duplicados} duplicados` : ''
-          }${r.errores > 0 ? `, ${r.errores} con observaciones` : ''}.`
-        });
-      } else {
-        setMensaje({
-          tipo: 'err',
-          texto: `No se encontraron filas válidas para ingresar (${r.duplicados} duplicados, ${r.errores} con error). Revise el detalle en pantalla.`
-        });
+      if (!keepResult) {
+        if (r.validos > 0) {
+          setMensaje({
+            tipo: 'ok',
+            texto: `Archivo analizado: ${r.validos} documentos válidos listos para ingresar${
+              r.duplicados > 0 ? `, ${r.duplicados} duplicados` : ''
+            }${r.errores > 0 ? `, ${r.errores} con observaciones` : ''}.`
+          });
+        } else {
+          setMensaje({
+            tipo: 'err',
+            texto: `No se encontraron filas válidas para ingresar (${r.duplicados} duplicados, ${r.errores} con error). Revise el detalle en pantalla.`
+          });
+        }
       }
     } catch (err: any) {
       setMensaje({
@@ -219,7 +228,7 @@ export const CargaMasivaDocumentos: React.FC = () => {
     }
   };
 
-  const handleConfirmarIngreso = async () => {
+  const handleConfirmarIngreso = async (generarNomina: boolean) => {
     const docsAInsertar = filas.filter(
       (f) => f.estadoValidacion === 'valido' && seleccionadas.has(f.filaExcel)
     );
@@ -231,11 +240,11 @@ export const CargaMasivaDocumentos: React.FC = () => {
     const montoTotalSel = docsAInsertar.reduce((acc, d) => acc + (d.Monto || 0), 0);
     const primerDoc = docsAInsertar[0];
 
-    if (
-      !window.confirm(
-        `¿Confirmar el ingreso masivo de ${docsAInsertar.length} documentos (${primerDoc.codser || codser}) por un monto total de $${montoTotalSel.toLocaleString('es-CL')}?\n\nLos documentos quedarán con Estado "Vigente" y Nómina = 0, listos para emitir nómina.`
-      )
-    ) {
+    const confirmText = generarNomina
+      ? `¿Confirmar el ingreso de ${docsAInsertar.length} documentos (${primerDoc.codser || codser}) por $${montoTotalSel.toLocaleString('es-CL')} y GENERAR LA NÓMINA INMEDIATAMENTE?\n\nLos documentos se guardarán con Estado "Enviada" y se les asignará el siguiente Nº de Nómina correlativo.`
+      : `¿Confirmar el ingreso masivo de ${docsAInsertar.length} documentos (${primerDoc.codser || codser}) por un monto total de $${montoTotalSel.toLocaleString('es-CL')}?\n\nLos documentos quedarán con Estado "Vigente" y Nómina = 0, listos para emitir nómina después.`;
+
+    if (!window.confirm(confirmText)) {
       return;
     }
 
@@ -243,24 +252,23 @@ export const CargaMasivaDocumentos: React.FC = () => {
     setMensaje(null);
     try {
       const res = await axios.post('/api/mantencion/documentos/carga-masiva/confirmar', {
-        documentos: docsAInsertar
-      });
-
-      setMensaje({
-        tipo: 'ok',
-        texto: res.data.message || `${res.data.insertados} documentos ingresados exitosamente.`
+        documentos: docsAInsertar,
+        generarNomina
       });
 
       setResultadoIngreso({
         insertados: res.data.insertados || 0,
+        montoTotalInsertado: res.data.montoTotalInsertado || montoTotalSel,
+        nominaGenerada: res.data.nominaGenerada || null,
+        autorizada: false,
         omitidosDuplicados: res.data.omitidosDuplicados || 0,
         codser: primerDoc.codser || (codser !== 'TODOS' ? codser : ''),
         tipo: primerDoc.Tipo || 'OT',
         sector: primerDoc.sector || 'Educacion'
       });
 
-      // Re-validar para actualizar estados a "duplicado (Ya existe en BD)" y evitar reenvío accidental
-      await ejecutarValidacion(rawRows, codser, inversionAplicada);
+      // Re-validar en modo silencioso para actualizar estados y evitar reenvío accidental
+      await ejecutarValidacion(rawRows, codser, inversionAplicada, true);
       setMensaje({
         tipo: 'ok',
         texto: res.data.message || `${res.data.insertados} documentos ingresados exitosamente.`
@@ -272,6 +280,28 @@ export const CargaMasivaDocumentos: React.FC = () => {
       });
     } finally {
       setGuardando(false);
+    }
+  };
+
+  const handleAutorizarNominaGenerada = async () => {
+    if (!resultadoIngreso?.nominaGenerada) return;
+    setAutorizando(true);
+    try {
+      const res = await axios.post('/api/procesos/nominas/autorizar', {
+        nomina: resultadoIngreso.nominaGenerada
+      });
+      setResultadoIngreso((prev) => (prev ? { ...prev, autorizada: true } : prev));
+      setMensaje({
+        tipo: 'ok',
+        texto: res.data.message || `Nómina Nº ${resultadoIngreso.nominaGenerada} autorizada para Softland.`
+      });
+    } catch (err: any) {
+      setMensaje({
+        tipo: 'err',
+        texto: err.response?.data?.error || 'Error al autorizar la nómina.'
+      });
+    } finally {
+      setAutorizando(false);
     }
   };
 
@@ -364,23 +394,74 @@ export const CargaMasivaDocumentos: React.FC = () => {
 
       <ToastNotification mensaje={mensaje} onClose={() => setMensaje(null)} />
 
-      {/* Resultado Exitoso + Acceso Directo a Emitir Nómina */}
+      {/* Resultado Exitoso + Nº de Nómina Generada o Acceso Directo */}
       {resultadoIngreso && resultadoIngreso.insertados > 0 && (
-        <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="p-5 rounded-xl bg-emerald-50 border-2 border-emerald-400 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
           <div>
-            <div className="text-sm font-extrabold text-emerald-900">
-              ✅ {resultadoIngreso.insertados} documentos ingresados correctamente en la base de datos
-            </div>
-            <p className="text-xs text-emerald-800 mt-0.5">
-              Los documentos quedaron con estado <strong>Vigente</strong> y <strong>Nómina = 0</strong>, listos para generar su nómina oficial.
-            </p>
+            {resultadoIngreso.nominaGenerada ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-base font-extrabold text-emerald-900">
+                    ✅ Nómina Nº {resultadoIngreso.nominaGenerada} generada exitosamente
+                  </span>
+                  {resultadoIngreso.autorizada && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
+                      Autorizada Softland
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-emerald-800 mt-1">
+                  Se ingresaron <strong>{resultadoIngreso.insertados} documentos</strong> ({resultadoIngreso.codser} · {resultadoIngreso.sector} · {resultadoIngreso.tipo}) por un total de{' '}
+                  <strong>${resultadoIngreso.montoTotalInsertado.toLocaleString('es-CL')}</strong> asignados a la <strong>Nómina Nº {resultadoIngreso.nominaGenerada}</strong>.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="text-sm font-extrabold text-emerald-900">
+                  ✅ {resultadoIngreso.insertados} documentos ingresados correctamente (${resultadoIngreso.montoTotalInsertado.toLocaleString('es-CL')})
+                </div>
+                <p className="text-xs text-emerald-800 mt-0.5">
+                  Los documentos quedaron con estado <strong>Vigente</strong> y <strong>Nómina = 0</strong>, listos para generar su nómina oficial.
+                </p>
+              </>
+            )}
           </div>
-          <Link
-            to={`/procesos/nominas?codser=${encodeURIComponent(resultadoIngreso.codser)}&tipo=${encodeURIComponent(resultadoIngreso.tipo)}&sector=${encodeURIComponent(resultadoIngreso.sector)}`}
-            className="px-5 py-2.5 bg-[#016098] hover:bg-[#014770] text-white rounded-lg text-xs font-bold shadow-sm transition-colors shrink-0 text-center"
-          >
-            Ir a Generar Nómina →
-          </Link>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {resultadoIngreso.nominaGenerada ? (
+              <>
+                {!resultadoIngreso.autorizada && (
+                  <button
+                    type="button"
+                    disabled={autorizando}
+                    onClick={handleAutorizarNominaGenerada}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                  >
+                    {autorizando ? 'Autorizando...' : `Autorizar Nómina Nº ${resultadoIngreso.nominaGenerada}`}
+                  </button>
+                )}
+                <Link
+                  to={`/informes?tab=nomina&nomina=${resultadoIngreso.nominaGenerada}`}
+                  className="px-4 py-2 bg-[#016098] hover:bg-[#014770] text-white rounded-lg text-xs font-bold shadow-sm transition-colors"
+                >
+                  Imprimir Informe Nómina
+                </Link>
+                <Link
+                  to={`/procesos/softland?nomina=${resultadoIngreso.nominaGenerada}`}
+                  className="px-4 py-2 bg-[#39BABD] hover:bg-[#2da3a6] text-white rounded-lg text-xs font-bold shadow-sm transition-colors"
+                >
+                  Captura Softland
+                </Link>
+              </>
+            ) : (
+              <Link
+                to={`/procesos/nominas?codser=${encodeURIComponent(resultadoIngreso.codser)}&tipo=${encodeURIComponent(resultadoIngreso.tipo)}&sector=${encodeURIComponent(resultadoIngreso.sector)}`}
+                className="px-5 py-2.5 bg-[#016098] hover:bg-[#014770] text-white rounded-lg text-xs font-bold shadow-sm transition-colors text-center"
+              >
+                Ir a Generar Nómina →
+              </Link>
+            )}
+          </div>
         </div>
       )}
 
@@ -520,16 +601,26 @@ export const CargaMasivaDocumentos: React.FC = () => {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleConfirmarIngreso}
-                disabled={guardando || validando || filasSeleccionadas.length === 0}
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow-md transition-colors cursor-pointer"
-              >
-                {guardando
-                  ? 'Ingresando documentos...'
-                  : `Confirmar e Ingresar ${filasSeleccionadas.length} Documentos ($${montoSeleccionado.toLocaleString('es-CL')})`}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleConfirmarIngreso(false)}
+                  disabled={guardando || validando || filasSeleccionadas.length === 0}
+                  className="px-4 py-2.5 bg-[#016098] hover:bg-[#014770] disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow-sm transition-colors cursor-pointer"
+                >
+                  {guardando ? 'Procesando...' : `Solo Ingresar (${filasSeleccionadas.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleConfirmarIngreso(true)}
+                  disabled={guardando || validando || filasSeleccionadas.length === 0}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow-md transition-colors cursor-pointer"
+                >
+                  {guardando
+                    ? 'Generando nómina...'
+                    : `Ingresar y Generar Nómina Ahora (${filasSeleccionadas.length} · $${montoSeleccionado.toLocaleString('es-CL')})`}
+                </button>
+              </div>
             </div>
 
             <div className="overflow-x-auto max-h-[520px] border border-slate-100 rounded-lg">

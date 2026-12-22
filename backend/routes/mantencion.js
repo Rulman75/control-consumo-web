@@ -991,16 +991,47 @@ router.post('/documentos/carga-masiva/validar', async (req, res) => {
     }
 });
 
-// 12.b Confirmar e Ingresar Documentos Masivamente (Estado='Vigente', Nomina=0, Autorizada=0)
+// 12.b Confirmar e Ingresar Documentos Masivamente (Opcionalmente generando Nómina de inmediato)
 router.post('/documentos/carga-masiva/confirmar', async (req, res) => {
-    const { documentos = [] } = req.body;
+    const { documentos = [], generarNomina = false } = req.body;
     if (!Array.isArray(documentos) || documentos.length === 0) {
         return res.status(400).json({ error: 'No se recibieron documentos válidos para ingresar.' });
     }
 
     try {
         const pool = await getPool();
+        if (pool.syncNow) {
+            await pool.syncNow().catch(() => {});
+        }
+
+        let nominaAsignada = 0;
+        let estadoFinal = 'Vigente';
+
+        if (generarNomina) {
+            // Validar homogeneidad de Servicio, Tipo y Sector antes de emitir una sola nómina
+            const serviciosSet = new Set(
+                documentos.map(d => String(d.codser || '').trim().toUpperCase()).filter(Boolean)
+            );
+            const tiposSet = new Set(
+                documentos.map(d => String(d.Tipo || 'OT').trim().toUpperCase()).filter(Boolean)
+            );
+            const sectoresSet = new Set(
+                documentos.map(d => String(d.sector || '').trim().toUpperCase()).filter(Boolean)
+            );
+
+            if (serviciosSet.size > 1 || tiposSet.size > 1 || sectoresSet.size > 1) {
+                return res.status(400).json({
+                    error: `Para generar la nómina en un solo paso, todos los documentos seleccionados deben pertenecer al mismo Servicio, Tipo y Sector (detectado: ${serviciosSet.size} servicios, ${tiposSet.size} tipos, ${sectoresSet.size} sectores). Use "Solo Ingresar Documentos" si desea mezclar áreas.`
+                });
+            }
+
+            const corrRes = await pool.request().query('SELECT ISNULL(MAX(Nomina), 0) + 1 AS SiguienteNomina FROM Documentos');
+            nominaAsignada = Number(corrRes.recordset[0].SiguienteNomina);
+            estadoFinal = 'Enviada';
+        }
+
         let insertados = 0;
+        let montoTotalInsertado = 0;
         let omitidosDuplicados = 0;
         const erroresDetalle = [];
 
@@ -1027,11 +1058,12 @@ router.post('/documentos/carga-masiva/confirmar', async (req, res) => {
                     continue;
                 }
 
+                const montoVal = Number(doc.Monto) || 0;
                 const ins = pool.request();
                 ins.input('ndocto', sql.VarChar, ndocto);
                 ins.input('ncliente', sql.VarChar, ncliente);
-                ins.input('monto', sql.Int, Number(doc.Monto) || 0);
-                ins.input('estado', sql.VarChar, 'Vigente');
+                ins.input('monto', sql.Int, montoVal);
+                ins.input('estado', sql.VarChar, estadoFinal);
                 ins.input('tipo', sql.VarChar, String(doc.Tipo || 'OT').trim().toUpperCase());
                 ins.input('fecharecep', sql.DateTime, parseLocalNoonDate(doc.FechaRecep));
                 ins.input('ulectura', sql.VarChar, String(doc.ULectura || '0').trim());
@@ -1048,6 +1080,7 @@ router.post('/documentos/carga-masiva/confirmar', async (req, res) => {
                 ins.input('otro', sql.Int, Number(doc.Otro) || 0);
                 ins.input('fechaven', sql.DateTime, parseLocalNoonDate(doc.FechaVen || doc.FechaEmision));
                 ins.input('fechaproxlec', sql.DateTime, parseLocalNoonDate(doc.FechaProxLec || doc.FechaEmision));
+                ins.input('nomina', sql.Int, nominaAsignada);
 
                 await ins.query(`
                     INSERT INTO Documentos (
@@ -1059,25 +1092,35 @@ router.post('/documentos/carga-masiva/confirmar', async (req, res) => {
                         @ndocto, @ncliente, @monto, @estado, @tipo, @fecharecep,
                         @ulectura, @alectura, @fechalectura, @consumo, @fechaemision,
                         @fechapago, @ncpbte, @subtotal, @demanda, @iva, @intereses, @otro,
-                        @fechaven, @fechaproxlec, '0', '0', '0', 0, 0
+                        @fechaven, @fechaproxlec, '0', '0', '0', @nomina, 0
                     )
                 `);
                 insertados++;
+                montoTotalInsertado += montoVal;
             } catch (rowErr) {
                 console.error(`Error insertando fila ${doc.filaExcel} (NIC ${ncliente}, Docto ${ndocto}):`, rowErr.message);
                 erroresDetalle.push(`Fila ${doc.filaExcel || '?'} (NIC ${ncliente} / Docto ${ndocto}): ${rowErr.message}`);
             }
         }
 
+        const nominaFinal = generarNomina && insertados > 0 ? nominaAsignada : null;
+        const msg = nominaFinal
+            ? `Nómina Nº ${nominaFinal} generada exitosamente con ${insertados} documentos ($${montoTotalInsertado.toLocaleString('es-CL')})${
+                  omitidosDuplicados > 0 ? ` · ${omitidosDuplicados} duplicados omitidos` : ''
+              }.`
+            : `Carga masiva completada: ${insertados} documentos ingresados exitosamente${
+                  omitidosDuplicados > 0 ? ` (${omitidosDuplicados} duplicados omitidos)` : ''
+              }. Quedan listos para emitir nómina.`;
+
         res.json({
             success: true,
             insertados,
+            montoTotalInsertado,
+            nominaGenerada: nominaFinal,
             omitidosDuplicados,
             errores: erroresDetalle.length,
             erroresDetalle,
-            message: `Carga masiva completada: ${insertados} documentos ingresados exitosamente${
-                omitidosDuplicados > 0 ? ` (${omitidosDuplicados} duplicados omitidos)` : ''
-            }. Quedan listos para emitir nómina.`
+            message: msg
         });
     } catch (error) {
         console.error('Error en confirmación de carga masiva:', error);
